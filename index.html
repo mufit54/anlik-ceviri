@@ -48,6 +48,7 @@ label.ck input{width:20px;height:20px}
 .bar.show{display:block}
 .bar i{display:block;height:100%;width:0;background:var(--ink);transition:width .2s}
 .note{color:var(--mute);font-size:13px;margin:14px 2px 0}
+.android .note{display:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -92,9 +93,28 @@ label.ck input{width:20px;height:20px}
     <div><button id="copy">Tümünü kopyala</button><button id="clear">Temizle</button></div>
   </div>
 </section>
-<p class="note">Ses tanıma tarayıcının kendi ücretsiz özelliğidir (Chrome önerilir). Çeviri, varsa tarayıcının cihaz içi çevirisiyle, yoksa Google Çeviri'nin ücretsiz herkese açık adresiyle yapılır; internet gerekir. Hesap ya da ödeme yok. Konuşma geçmişi yalnızca bu tarayıcıda saklanır.</p>
+<p class="note">Ses tanıma tarayıcının kendi ücretsiz özelliğidir (Chrome önerilir). Çeviri, varsa tarayıcının cihaz içi çevirisiyle, yoksa Google Çeviri'nin ücretsiz herkese açık adresiyle (o çalışmazsa MyMemory ile) yapılır; internet gerekir. Hesap ya da ödeme yok. Konuşma geçmişi yalnızca bu tarayıcıda saklanır.</p>
 </main>
 
+<script>
+// Android uygulaması içinde: ses tanıma, sesli okuma ve kopyalama telefonun kendi servisleriyle
+if(window.AndroidBridge){
+  let cur=null;
+  const res=(t,fin)=>{const r=[{transcript:t}];r.isFinal=fin;return{resultIndex:0,results:[r]}};
+  window.__androidSR=(type,text)=>{
+    if(!cur)return;
+    if(type==='partial')cur.onresult&&cur.onresult(res(text,false));
+    else if(type==='final')cur.onresult&&cur.onresult(res(text,true));
+    else if(type==='error')cur.onerror&&cur.onerror({error:text});
+    else if(type==='end'){const c=cur;cur=null;c.onend&&c.onend()}
+  };
+  window.SpeechRecognition=class{start(){cur=this;AndroidBridge.start(this.lang||'de-DE')}stop(){AndroidBridge.stop()}abort(){AndroidBridge.stop()}};
+  window.SpeechSynthesisUtterance=class{constructor(t){this.text=t;this.lang=''}};
+  try{Object.defineProperty(window,'speechSynthesis',{value:{speak:u=>AndroidBridge.speak(u.text,u.lang||'tr-TR'),cancel(){}},configurable:true})}catch(e){}
+  try{Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>AndroidBridge.copy(t)},configurable:true})}catch(e){}
+  document.documentElement.classList.add('android');
+}
+</script>
 <script>
 {
 const $=id=>document.getElementById(id);
@@ -105,8 +125,21 @@ const HAS_TR='Translator' in self;
 let segs=[],rec=null,listening=false,pending='',timer=0,noLocal=false;
 // Ücretsiz çevrimiçi çeviri (Google Çeviri'nin herkese açık adresi). Cihaz içi çeviri yoksa kullanılır.
 async function onlineTranslate(text,from,to){
+  try{return await googleTranslate(text,from,to)}
+  catch(e){return await myMemoryTranslate(text,from,to)}
+}
+// Yedek: MyMemory ücretsiz çeviri servisi (günde ~5000 karakter, hesap gerekmez)
+async function myMemoryTranslate(text,from,to){
+  const r=await fetch('https://api.mymemory.translated.net/get?langpair='+from+'|'+to+'&q='+encodeURIComponent(text));
+  const j=await r.json();const t=j?.responseData?.translatedText;
+  if(!r.ok||!t||j.responseStatus!=200)throw new Error('online');
+  return t.trim();
+}
+async function googleTranslate(text,from,to){
   const u='https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl='+from+'&tl='+to+'&q='+encodeURIComponent(text);
-  const r=await fetch(u);if(!r.ok)throw new Error('online');
+  let r;
+  try{r=await fetch(u)}catch(e){await new Promise(z=>setTimeout(z,600));r=await fetch(u)}
+  if(!r.ok)throw new Error('online');
   const j=await r.json();return (j[0]||[]).map(x=>x[0]).join('').trim();
 }
 const translators={};

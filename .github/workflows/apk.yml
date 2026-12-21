@@ -1,0 +1,51 @@
+name: APK oluştur
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Sayfayı uygulamanın içine kopyala
+        run: |
+          mkdir -p android/app/src/main/assets
+          cp index.html android/app/src/main/assets/index.html
+
+      - name: APK derle
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: APK'yı hazırla
+        run: cp android/app/build/outputs/apk/release/app-release.apk AnlikCeviri.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnlikCeviri-apk
+          path: AnlikCeviri.apk
+
+      - name: İndirme sayfasına koy (Releases)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete apk --yes --cleanup-tag || true
+          gh release create apk AnlikCeviri.apk \
+            --title "Anlık Çeviri — Android uygulaması" \
+            --notes "Telefonda bu sayfadan AnlikCeviri.apk dosyasına dokunarak indir ve kur. Sürüm: ${GITHUB_SHA::7}" \
+            --latest

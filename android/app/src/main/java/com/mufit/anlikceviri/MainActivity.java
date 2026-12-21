@@ -129,6 +129,41 @@ public class MainActivity extends Activity {
     }
     private boolean askedNotif = false;
 
+    // ---------- Uzaktaki ses modu (Vosk + mikrofon) ----------
+    private final FarListener far = new FarListener();
+    private String farLang = "en";
+    private boolean pendingFar = false;
+
+    private void startFarFlow() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingFar = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (!Models.ready(this, farLang)) {
+            if (downloading) return;
+            downloading = true;
+            msg("Bu dil için ses tanıma modeli indiriliyor (bir kereye mahsus, ~40 MB)…");
+            final String lang = farLang;
+            new Thread(() -> {
+                try {
+                    Models.download(this, lang, pc -> msg("Ses tanıma modeli indiriliyor… %" + pc));
+                    h.post(() -> { downloading = false; msg(""); startFarFlow(); });
+                } catch (Exception e) {
+                    h.post(() -> { downloading = false; js("error", "model"); js("end", ""); });
+                }
+            }).start();
+            return;
+        }
+        far.start(Models.dir(this, farLang).getAbsolutePath(), new FarListener.Events() {
+            @Override public void partial(String t) { js("partial", t); }
+            @Override public void fin(String t) { js("final", t); }
+            @Override public void level(float l) { js("level", String.valueOf(l)); }
+            @Override public void error(String code) { js("error", code); }
+            @Override public void ended() { js("end", ""); }
+        });
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -282,6 +317,11 @@ public class MainActivity extends Activity {
         }
         if (code != REQ_MIC) return;
         boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
+        if (pendingFar) {
+            pendingFar = false;
+            if (ok) startFarFlow(); else { js("error", "not-allowed"); js("end", ""); }
+            return;
+        }
         if (pendingStart && ok) begin();
         else if (pendingStart) { js("error", "not-allowed"); js("end", ""); }
         pendingStart = false;
@@ -305,8 +345,17 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startFar(String l) {
+            h.post(() -> {
+                farLang = (l == null || l.isEmpty()) ? "en" : l;
+                startFarFlow();
+            });
+        }
+
+        @JavascriptInterface
         public void stop() {
             h.post(() -> {
+                if (far.running() || downloading) { far.stop(); if (!far.running()) js("end", ""); return; }
                 listening = false;
                 h.removeCallbacks(listenR);
                 if (sr != null) { try { sr.cancel(); } catch (Exception ignored) { } }
@@ -350,7 +399,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (listening) new Bridge().stop();
+        if (listening || far.running()) new Bridge().stop();
     }
 
     @Override
@@ -360,6 +409,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        far.stop();
         if (sr != null) sr.destroy();
         if (tts != null) tts.shutdown();
         super.onDestroy();

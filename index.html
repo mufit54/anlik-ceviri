@@ -48,6 +48,11 @@ label.ck input{width:20px;height:20px}
 .msg.show{display:block}
 .msg.info{background:light-dark(#e8f0fe,#1c2636);color:light-dark(#173a7a,#b8d0ff)}
 .video{display:none;gap:6px}
+.farbox{display:none;justify-content:center;text-align:start}
+.android .farbox{display:flex}
+.meter{height:8px;border-radius:5px;background:var(--line);overflow:hidden;max-width:320px;width:100%;margin:0 auto;visibility:hidden}
+.meter.on{visibility:visible}
+.meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2fb36a 0 60%,#f2b01e 60% 85%,var(--rec) 85%);transition:width .12s}
 .android .video{display:grid}
 .video button{background:var(--ink);color:var(--bg);font-weight:600;min-height:52px}
 .video p{margin:0;color:var(--mute);font-size:14px}
@@ -89,7 +94,9 @@ label.ck input{width:20px;height:20px}
   <div class="ctrl">
     <button id="mic" aria-label="Dinlemeyi başlat"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v7a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z"/></svg></button>
   </div>
+  <div class="meter" id="meter" aria-hidden="true"><i id="lvl"></i></div>
   <div class="state" id="state">Hazır</div>
+  <label class="ck farbox"><input type="checkbox" id="far"> Uzaktaki ses modu (başka bir cihazdan, hoparlörden çalan videoyu dinle)</label>
   <div class="msg" id="msg"></div>
   <div class="video" id="video">
     <button id="vbtn" type="button">▶ Video modu: telefondaki videoyu çevir</button>
@@ -114,13 +121,14 @@ if(window.AndroidBridge){
   let cur=null;
   const res=(t,fin)=>{const r=[{transcript:t}];r.isFinal=fin;return{resultIndex:0,results:[r]}};
   window.__androidSR=(type,text)=>{
+    if(type==='level'){window.__onLevel&&__onLevel(+text);return}
     if(!cur)return;
     if(type==='partial')cur.onresult&&cur.onresult(res(text,false));
     else if(type==='final')cur.onresult&&cur.onresult(res(text,true));
     else if(type==='error')cur.onerror&&cur.onerror({error:text});
     else if(type==='end'){const c=cur;cur=null;c.onend&&c.onend()}
   };
-  window.SpeechRecognition=class{start(){cur=this;AndroidBridge.start(this.lang||'de-DE')}stop(){AndroidBridge.stop()}abort(){AndroidBridge.stop()}};
+  window.SpeechRecognition=class{start(){cur=this;const l=this.lang||'de-DE';window.__far&&AndroidBridge.startFar?AndroidBridge.startFar(l.slice(0,2)):AndroidBridge.start(l)}stop(){AndroidBridge.stop()}abort(){AndroidBridge.stop()}};
   window.SpeechSynthesisUtterance=class{constructor(t){this.text=t;this.lang=''}};
   try{Object.defineProperty(window,'speechSynthesis',{value:{speak:u=>AndroidBridge.speak(u.text,u.lang||'tr-TR'),cancel(){}},configurable:true})}catch(e){}
   try{Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>AndroidBridge.copy(t)},configurable:true})}catch(e){}
@@ -158,6 +166,7 @@ const translators={};
 
 const say=(t,info)=>{$('msg').textContent=t;$('msg').classList.toggle('show',!!t);$('msg').classList.toggle('info',!!info)};
 window.__androidMsg=t=>say(t,true);
+window.__onLevel=l=>{$('lvl').style.width=Math.round(Math.min(1,l)*100)+'%';$('meter').classList.toggle('on',l>0||listening)};
 const setState=(t,on)=>{$('state').textContent=t;$('state').classList.toggle('on',!!on)};
 const pair=()=>[$('from').value,$('to').value];
 
@@ -270,7 +279,9 @@ function startListen(){
     $('live').textContent=interim;liveTranslate(interim);
   };
   rec.onerror=e=>{
-    if(['not-allowed','service-not-allowed','audio-capture','network'].includes(e.error)){listening=false;try{rec.stop()}catch(x){}setIdle()}
+    if(e.error==='model'){listening=false;say('Ses tanıma modeli indirilemedi. İnternet bağlantını kontrol edip tekrar dene.')}
+    if(e.error==='engine'){listening=false;say('Ses tanıma başlatılamadı. Uygulamayı kapatıp yeniden aç.')}
+    if(['not-allowed','service-not-allowed','audio-capture','network','model','engine'].includes(e.error)){listening=false;try{rec.stop()}catch(x){}setIdle()}
     if(e.error==='not-allowed'||e.error==='service-not-allowed'){listening=false;say('Mikrofon izni verilmedi ya da bu görünümde sesle giriş kullanılamıyor. Sayfayı Chrome tarayıcısında aç ve mikrofon iznini ver; ya da yazarak çevir.')}
     else if(e.error==='audio-capture'){listening=false;say('Mikrofon bulunamadı.')}
     else if(e.error==='network'){listening=false;say('Ses tanıma için internet bağlantısı gerekiyor.')}
@@ -280,7 +291,7 @@ function startListen(){
   catch(e){setIdle()}
 }
 function stopListen(){listening=false;try{rec&&rec.stop()}catch(e){}flush();$('live').textContent='';setIdle()}
-function setIdle(){$('mic').classList.remove('on');$('mic').setAttribute('aria-label','Dinlemeyi başlat');if(!listening)setState('Hazır')}
+function setIdle(){$('mic').classList.remove('on');$('meter').classList.remove('on');$('mic').setAttribute('aria-label','Dinlemeyi başlat');if(!listening)setState('Hazır')}
 $('vbtn').addEventListener('click',()=>{if(listening)stopListen();window.AndroidBridge&&AndroidBridge.videoMode&&AndroidBridge.videoMode($('from').value,$('to').value)});
 $('mic').addEventListener('click',()=>listening?stopListen():startListen());
 
@@ -295,6 +306,9 @@ $('speak').addEventListener('change',()=>{try{localStorage.setItem('ceviri-speak
 
 // ---------- açılış ----------
 try{$('speak').checked=localStorage.getItem('ceviri-speak')==='1'}catch(e){}
+try{const f=localStorage.getItem('ceviri-far');$('far').checked=f===null?true:f==='1'}catch(e){$('far').checked=true}
+window.__far=$('far').checked;
+$('far').addEventListener('change',()=>{window.__far=$('far').checked;try{localStorage.setItem('ceviri-far',$('far').checked?'1':'0')}catch(e){};if(listening){stopListen();setState('Mod değişti — tekrar başlatmak için mikrofona bas')}});
 try{const s=JSON.parse(localStorage.getItem('ceviri-log')||'[]');segs=Array.isArray(s)?s.filter(x=>x&&typeof x.src==='string').map(x=>({...x,tr:String(x.tr||''),st:x.st==='wait'?'err':x.st})):[]}catch(e){segs=[]}
 render();
 }

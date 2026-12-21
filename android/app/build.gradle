@@ -8,8 +8,8 @@ android {
     minSdk 26
     targetSdk 34
     ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
-    versionCode 4
-    versionName '2.0'
+    versionCode 5
+    versionName '2.1'
   }
   // Sabit anahtar: güncellemeler eski sürümün üstüne kurulabilsin diye
   signingConfigs {

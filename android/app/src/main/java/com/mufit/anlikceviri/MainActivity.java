@@ -7,6 +7,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -79,29 +80,61 @@ public class MainActivity extends Activity {
     }
 
     // ---------- ses tanıma ----------
+    // Android 13+: cihaz içi tanıma ve kesintisiz (bölümlü) oturum denenir;
+    // desteklenmezse otomatik olarak klasik yönteme dönülür.
+    private boolean onDeviceFailed = false;
+    private boolean segmentedFailed = false;
+    private boolean usingOnDevice = false;
+    private boolean usingSegmented = false;
+    private boolean gotResult = false;
+
+    private boolean canOnDevice() {
+        return Build.VERSION.SDK_INT >= 33 && !onDeviceFailed
+                && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
+    }
+
+    private void makeRecognizer() {
+        if (sr != null) { try { sr.destroy(); } catch (Exception ignored) { } sr = null; }
+        usingOnDevice = canOnDevice();
+        sr = usingOnDevice ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                           : SpeechRecognizer.createSpeechRecognizer(this);
+        sr.setRecognitionListener(listener);
+    }
+
     private void begin() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this) && !canOnDevice()) {
             js("error", "no-service");
             js("end", "");
             return;
         }
         listening = true;
-        if (sr == null) {
-            sr = SpeechRecognizer.createSpeechRecognizer(this);
-            sr.setRecognitionListener(listener);
-        }
+        if (sr == null || usingOnDevice != canOnDevice()) makeRecognizer();
         listen();
     }
 
-    private void listen() {
-        if (!listening || sr == null) return;
+    private Intent intent() {
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang);
         i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-        try { sr.startListening(i); } catch (Exception e) { h.postDelayed(listenR, 500); }
+        // Kısa duraklamalarda bitirmesin
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+        i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L);
+        usingSegmented = Build.VERSION.SDK_INT >= 33 && !segmentedFailed;
+        if (usingSegmented) {
+            // Oturum en az 10 dakika sürer; her duraklamada bir bölüm sonucu gelir
+            i.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS);
+            i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 600000L);
+        }
+        return i;
+    }
+
+    private void listen() {
+        if (!listening || sr == null) return;
+        gotResult = false;
+        try { sr.startListening(intent()); } catch (Exception e) { h.postDelayed(listenR, 500); }
     }
 
     private void fail(String code) {
@@ -109,6 +142,11 @@ public class MainActivity extends Activity {
         if (sr != null) { try { sr.cancel(); } catch (Exception ignored) { } }
         js("error", code);
         js("end", "");
+    }
+
+    private void sendFinal(Bundle b) {
+        ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        if (r != null && !r.isEmpty() && !r.get(0).trim().isEmpty()) { gotResult = true; js("final", r.get(0)); }
     }
 
     private final RecognitionListener listener = new RecognitionListener() {
@@ -121,17 +159,41 @@ public class MainActivity extends Activity {
 
         @Override public void onPartialResults(Bundle b) {
             ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-            if (r != null && !r.isEmpty() && !r.get(0).isEmpty()) js("partial", r.get(0));
+            if (r != null && !r.isEmpty() && !r.get(0).isEmpty()) { gotResult = true; js("partial", r.get(0)); }
         }
 
         @Override public void onResults(Bundle b) {
-            ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-            if (r != null && !r.isEmpty() && !r.get(0).trim().isEmpty()) js("final", r.get(0));
-            if (listening) h.postDelayed(listenR, 100);
+            sendFinal(b);
+            if (listening) h.post(listenR);
         }
+
+        @Override public void onSegmentResults(Bundle b) { sendFinal(b); }
+
+        @Override public void onEndOfSegmentedSession() { if (listening) h.post(listenR); }
 
         @Override public void onError(int e) {
             if (!listening) return;
+            // Cihaz içi tanıma bu dili bilmiyor: dil paketini indirmeyi iste, şimdilik internetten tanı
+            if (usingOnDevice && (e == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                    || e == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                    || e == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+                    || e == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)) {
+                if (e == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE && Build.VERSION.SDK_INT >= 33) {
+                    try { sr.triggerModelDownload(intent()); } catch (Exception ignored) { }
+                }
+                onDeviceFailed = true;
+                makeRecognizer();
+                h.postDelayed(listenR, 200);
+                return;
+            }
+            // Bölümlü oturum hiç sonuç vermeden hata verdiyse klasik yönteme dön
+            if (usingSegmented && !gotResult && e != SpeechRecognizer.ERROR_NO_MATCH
+                    && e != SpeechRecognizer.ERROR_SPEECH_TIMEOUT && e != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                segmentedFailed = true;
+                try { sr.cancel(); } catch (Exception ignored) { }
+                h.postDelayed(listenR, 200);
+                return;
+            }
             switch (e) {
                 case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: fail("not-allowed"); break;
                 case SpeechRecognizer.ERROR_AUDIO: fail("audio-capture"); break;
@@ -140,10 +202,10 @@ public class MainActivity extends Activity {
                 case SpeechRecognizer.ERROR_SERVER: fail("network"); break;
                 case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
                     try { sr.cancel(); } catch (Exception ignored) { }
-                    h.postDelayed(listenR, 500);
+                    h.postDelayed(listenR, 400);
                     break;
-                default: // sessizlik, eşleşme yok vb.: dinlemeye devam
-                    h.postDelayed(listenR, 250);
+                default: // sessizlik, eşleşme yok vb.: hemen dinlemeye devam
+                    h.post(listenR);
             }
         }
     };
@@ -162,7 +224,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void start(String l) {
             h.post(() -> {
-                lang = (l == null || l.isEmpty()) ? "de-DE" : l;
+                String nl = (l == null || l.isEmpty()) ? "de-DE" : l;
+                if (!nl.equals(lang)) { onDeviceFailed = false; segmentedFailed = false; }
+                lang = nl;
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     pendingStart = true;
                     requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);

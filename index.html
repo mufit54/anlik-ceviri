@@ -46,6 +46,11 @@ label.ck{display:flex;gap:8px;align-items:center;min-height:44px;font-size:15px}
 label.ck input{width:20px;height:20px}
 .msg{background:light-dark(#fdecea,#3a1d1c);color:light-dark(#8a1c17,#ffb4ae);border-radius:12px;padding:12px 14px;display:none}
 .msg.show{display:block}
+.msg.info{background:light-dark(#e8f0fe,#1c2636);color:light-dark(#173a7a,#b8d0ff)}
+.video{display:none;gap:6px}
+.android .video{display:grid}
+.video button{background:var(--ink);color:var(--bg);font-weight:600;min-height:52px}
+.video p{margin:0;color:var(--mute);font-size:14px}
 .bar{height:6px;border-radius:4px;background:var(--line);overflow:hidden;display:none}
 .bar.show{display:block}
 .bar i{display:block;height:100%;width:0;background:var(--ink);transition:width .2s}
@@ -86,6 +91,10 @@ label.ck input{width:20px;height:20px}
   </div>
   <div class="state" id="state">Hazır</div>
   <div class="msg" id="msg"></div>
+  <div class="video" id="video">
+    <button id="vbtn" type="button">▶ Video modu: telefondaki videoyu çevir</button>
+    <p>Videonun sesini mikrofondan değil, doğrudan telefonun içinden alır; çeviriyi videonun üstünde altyazı olarak gösterir. Konuşulan dil yukarıdaki ilk seçimdir.</p>
+  </div>
 
   <form class="typed" id="typed">
     <textarea id="txt" rows="1" placeholder="…ya da buraya yaz ve Çevir'e bas"></textarea>
@@ -147,7 +156,8 @@ async function googleTranslate(text,from,to){
 }
 const translators={};
 
-const say=t=>{$('msg').textContent=t;$('msg').classList.toggle('show',!!t)};
+const say=(t,info)=>{$('msg').textContent=t;$('msg').classList.toggle('show',!!t);$('msg').classList.toggle('info',!!info)};
+window.__androidMsg=t=>say(t,true);
 const setState=(t,on)=>{$('state').textContent=t;$('state').classList.toggle('on',!!on)};
 const pair=()=>[$('from').value,$('to').value];
 
@@ -271,6 +281,7 @@ function startListen(){
 }
 function stopListen(){listening=false;try{rec&&rec.stop()}catch(e){}flush();$('live').textContent='';setIdle()}
 function setIdle(){$('mic').classList.remove('on');$('mic').setAttribute('aria-label','Dinlemeyi başlat');if(!listening)setState('Hazır')}
+$('vbtn').addEventListener('click',()=>{if(listening)stopListen();window.AndroidBridge&&AndroidBridge.videoMode&&AndroidBridge.videoMode($('from').value,$('to').value)});
 $('mic').addEventListener('click',()=>listening?stopListen():startListen());
 
 // ---------- yazarak ----------

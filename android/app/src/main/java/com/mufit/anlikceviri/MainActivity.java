@@ -11,6 +11,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
+import android.media.projection.MediaProjectionManager;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -33,6 +35,10 @@ import java.util.Locale;
  */
 public class MainActivity extends Activity {
     private static final int REQ_MIC = 1;
+    private static final int REQ_VIDEO = 2;
+    private static final int REQ_PROJ = 3;
+    private String vFrom = "en", vTo = "tr";
+    private boolean downloading = false;
 
     private WebView web;
     private SpeechRecognizer sr;
@@ -77,6 +83,63 @@ public class MainActivity extends Activity {
     private void js(String type, String text) {
         String code = "window.__androidSR&&window.__androidSR(" + JSONObject.quote(type) + "," + JSONObject.quote(text == null ? "" : text) + ")";
         h.post(() -> web.evaluateJavascript(code, null));
+    }
+
+    private void msg(String text) {
+        String code = "window.__androidMsg&&window.__androidMsg(" + JSONObject.quote(text) + ")";
+        h.post(() -> web.evaluateJavascript(code, null));
+    }
+
+    // ---------- Video modu ----------
+    private void startVideoFlow() {
+        if (Build.VERSION.SDK_INT < 29) { msg("Video modu Android 10 ve üstünde çalışır."); return; }
+        if (VideoService.running) { msg("Video modu zaten açık. Videoyu oynat; altyazı ekranda görünür."); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                || (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !askedNotif)) {
+            askedNotif = true;
+            String[] perms = Build.VERSION.SDK_INT >= 33
+                    ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
+                    : new String[]{Manifest.permission.RECORD_AUDIO};
+            requestPermissions(perms, REQ_VIDEO);
+            return;
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            msg("Çevirinin videonun üstünde görünmesi için açılan ekranda Anlık Çeviri'ye 'Diğer uygulamaların üzerinde göster' iznini ver, sonra geri dönüp Video modu'na tekrar bas.");
+            try { startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); } catch (Exception ignored) { }
+            return;
+        }
+        if (!Models.ready(this, vFrom)) {
+            if (downloading) return;
+            downloading = true;
+            msg("Ses tanıma modeli indiriliyor (bir kereye mahsus, ~40 MB)…");
+            final String lang = vFrom;
+            new Thread(() -> {
+                try {
+                    Models.download(this, lang, pc -> msg("Ses tanıma modeli indiriliyor… %" + pc));
+                    h.post(() -> { downloading = false; msg("Model hazır."); startVideoFlow(); });
+                } catch (Exception e) {
+                    h.post(() -> { downloading = false; msg("Model indirilemedi. İnternet bağlantını kontrol edip tekrar dene."); });
+                }
+            }).start();
+            return;
+        }
+        MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
+        msg("Açılan pencerede 'Şimdi başlat'a bas. (Uygulama yalnızca telefonda çalan sesi kullanır.)");
+        startActivityForResult(m.createScreenCaptureIntent(), REQ_PROJ);
+    }
+    private boolean askedNotif = false;
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_PROJ) return;
+        if (res != RESULT_OK || data == null) { msg("Video modu iptal edildi."); return; }
+        Intent svc = new Intent(this, VideoService.class)
+                .putExtra("code", res).putExtra("data", data)
+                .putExtra("from", vFrom).putExtra("to", vTo);
+        startForegroundService(svc);
+        msg("Video modu açık. Şimdi videoyu aç; çeviri ekranın altında kayan kutuda görünecek. Kapatmak için kutudaki ✕'e bas.");
+        h.postDelayed(() -> moveTaskToBack(true), 1500);
     }
 
     // ---------- ses tanıma ----------
@@ -212,6 +275,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        if (code == REQ_VIDEO) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVideoFlow();
+            else msg("Video modu için ses izni gerekiyor.");
+            return;
+        }
         if (code != REQ_MIC) return;
         boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
         if (pendingStart && ok) begin();
@@ -253,6 +321,20 @@ public class MainActivity extends Activity {
                 try { tts.setLanguage(Locale.forLanguageTag(l == null ? "tr-TR" : l)); } catch (Exception ignored) { }
                 tts.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + (ttsId++));
             });
+        }
+
+        @JavascriptInterface
+        public void videoMode(String from, String to) {
+            h.post(() -> {
+                vFrom = (from == null || from.isEmpty()) ? "en" : from;
+                vTo = (to == null || to.isEmpty()) ? "tr" : to;
+                startVideoFlow();
+            });
+        }
+
+        @JavascriptInterface
+        public void stopVideo() {
+            h.post(() -> stopService(new Intent(MainActivity.this, VideoService.class)));
         }
 
         @JavascriptInterface

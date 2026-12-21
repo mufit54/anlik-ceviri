@@ -264,9 +264,10 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Bölünmüş ekranda (video + çeviri) dinleme sürsün: yalnızca ekrandan tamamen çıkınca dur
     @Override
-    protected void onPause() {
-        super.onPause();
+    protected void onStop() {
+        super.onStop();
         if (listening) new Bridge().stop();
     }
 
